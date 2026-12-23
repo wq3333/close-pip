@@ -4,24 +4,33 @@ using ClosePip.Interop;
 
 namespace ClosePip.Core;
 
+public enum PipKind
+{
+    Video,
+    Document,
+}
+
 public sealed record PipWindow(
     IntPtr Handle,
     uint ProcessId,
     string ProcessName,
     string ClassName,
-    string Title);
+    string Title,
+    PipKind Kind);
 
 /// <summary>Finds top-level browser PiP windows in z-order (topmost first).</summary>
 public static class PipDetector
 {
-    public static IReadOnlyList<PipWindow> FindAll()
+    public static IReadOnlyList<PipWindow> FindAll() => FindAll(new UiaDocumentPipProbe());
+
+    internal static IReadOnlyList<PipWindow> FindAll(IDocumentPipProbe probe)
     {
         var result = new List<PipWindow>();
         EnumWindowsProc callback = (hWnd, _) =>
         {
             try
             {
-                var window = Describe(hWnd);
+                var window = Describe(hWnd, probe);
                 if (window is not null) result.Add(window);
             }
             catch
@@ -39,7 +48,7 @@ public static class PipDetector
 
     public static PipWindow? FindTopmost() => FindAll().FirstOrDefault();
 
-    private static PipWindow? Describe(IntPtr hWnd)
+    private static PipWindow? Describe(IntPtr hWnd, IDocumentPipProbe probe)
     {
         if (hWnd == IntPtr.Zero || !NativeMethods.IsWindowVisible(hWnd) || NativeMethods.IsIconic(hWnd))
         {
@@ -53,8 +62,15 @@ public static class PipDetector
         var isTopmost = (extendedStyle & NativeMethods.WS_EX_TOPMOST) != 0;
         if (!isTopmost) return null;
 
+        var style = NativeMethods.GetWindowLongPtrW(hWnd, NativeMethods.GWL_STYLE).ToInt64();
+        var hasResizeFrame = (style & NativeMethods.WS_THICKFRAME) != 0;
+        var hasMinimizeBox = (style & NativeMethods.WS_MINIMIZEBOX) != 0;
+        var hasMaximizeBox = (style & NativeMethods.WS_MAXIMIZEBOX) != 0;
+
         var title = GetWindowText(hWnd);
-        if (!PipTitleCatalog.ContainsTitle(title)) return null;
+        var titleMatches = PipTitleCatalog.ContainsTitle(title);
+        var looksLikeDocumentFrame = hasResizeFrame && !hasMinimizeBox && !hasMaximizeBox;
+        if (!titleMatches && !looksLikeDocumentFrame) return null;
 
         if (IsCloaked(hWnd)) return null;
 
@@ -77,10 +93,22 @@ public static class PipDetector
             IsCloaked: false,
             IsTopmost: isTopmost,
             Width: width,
-            Height: height);
-        if (!PipWindowClassifier.IsPictureInPicture(traits)) return null;
+            Height: height,
+            HasResizeFrame: hasResizeFrame,
+            HasMinimizeBox: hasMinimizeBox,
+            HasMaximizeBox: hasMaximizeBox);
 
-        return new PipWindow(hWnd, processId, processName, className, title);
+        if (titleMatches && PipWindowClassifier.IsPictureInPicture(traits))
+        {
+            return new PipWindow(hWnd, processId, processName, className, title, PipKind.Video);
+        }
+
+        if (!PipWindowClassifier.IsDocumentPipCandidate(traits)) return null;
+
+        var evidence = probe.Probe(hWnd);
+        if (!PipWindowClassifier.IsDocumentPictureInPicture(traits, evidence)) return null;
+
+        return new PipWindow(hWnd, processId, processName, className, title, PipKind.Document);
     }
 
     private static string GetWindowText(IntPtr hWnd)

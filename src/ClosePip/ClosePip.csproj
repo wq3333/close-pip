@@ -10,9 +10,9 @@
     <LangVersion>latest</LangVersion>
     <ApplicationIcon>Resources\AppIcon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.0.0</Version>
-    <FileVersion>1.0.0.0</FileVersion>
-    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <Version>1.1.0</Version>
+    <FileVersion>1.1.0.0</FileVersion>
+    <AssemblyVersion>1.1.0.0</AssemblyVersion>
     <Product>ClosePip</Product>
     <AssemblyTitle>ClosePip</AssemblyTitle>
     <Description>全局关闭浏览器画中画的 Windows 托盘工具</Description>
@@ -27,5 +27,6 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Resources\AppIcon.ico" LogicalName="ClosePip.Resources.AppIcon.ico" />
+    <InternalsVisibleTo Include="ClosePip.Tests" />
   </ItemGroup>
 </Project>

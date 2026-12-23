@@ -1,5 +1,6 @@
 using System.Text.Json;
 using ClosePip.Core;
+using ClosePip.Interop;
 
 namespace ClosePip.Tests;
 
@@ -8,8 +9,12 @@ internal static class Program
     private static int _passed;
     private static readonly List<string> Failures = [];
 
-    private static int Main()
+    private static int Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--probe") return Probe(args[1]);
+        if (args.Length == 1 && args[0] == "--scan") return Scan();
+        if (args.Length == 1 && args[0] == "--close") return CloseLive();
+
         Run("default hotkey is bare Esc", TestDefaultHotkey);
         Run("hotkey formatting includes modifiers in canonical order", TestHotkeyFormatting);
         Run("hotkey creation rejects modifier-only and unsupported keys", TestHotkeyCreationErrors);
@@ -20,6 +25,9 @@ internal static class Program
         Run("title catalog rejects ordinary browser window titles", TestTitleCatalogNegatives);
         Run("classifier accepts topmost Edge and Firefox PiP windows", TestClassifierPositives);
         Run("classifier rejects windows that only look similar", TestClassifierNegatives);
+        Run("document PiP accepts Chromium frames with browser-owned controls", TestDocumentPipPositives);
+        Run("document PiP rejects incomplete evidence and ordinary frames", TestDocumentPipNegatives);
+        Run("UIA probe treats unavailable windows as no evidence", TestUiaProbeFailure);
         Run("settings defaults when file is missing", TestSettingsMissing);
         Run("settings round-trip and JSON shape", TestSettingsRoundTrip);
         Run("invalid JSON is backed up and defaults restored", TestSettingsInvalidJson);
@@ -35,6 +43,42 @@ internal static class Program
         }
 
         return Failures.Count == 0 ? 0 : 1;
+    }
+
+    private static int Probe(string rawHandle)
+    {
+        if (!long.TryParse(rawHandle, out var value) || value == 0)
+        {
+            Console.WriteLine("Usage: ClosePip.Tests --probe <decimal HWND>");
+            return 2;
+        }
+
+        var evidence = new UiaDocumentPipProbe().Probe(new IntPtr(value));
+        Console.WriteLine(
+            $"close={evidence.HasCloseButton}, backToTab={evidence.HasBackToTabButton}, origin={evidence.HasOriginControl}");
+        return evidence.HasCloseButton ? 0 : 1;
+    }
+
+    private static int Scan()
+    {
+        var windows = PipDetector.FindAll();
+        Console.WriteLine($"count={windows.Count}");
+        foreach (var window in windows)
+        {
+            Console.WriteLine($"{window.Kind}: hwnd=0x{window.Handle.ToInt64():X} process={window.ProcessName} title={window.Title}");
+        }
+
+        return windows.Count > 0 ? 0 : 1;
+    }
+
+    private static int CloseLive()
+    {
+        using var scanner = new PipScanner();
+        using var service = new PipCloseService(scanner);
+        var result = service.CloseTopmostAsync().GetAwaiter().GetResult();
+        Console.WriteLine(
+            $"outcome={result.Outcome} kind={result.Window?.Kind} message={result.Message ?? "<none>"}");
+        return result.Outcome == CloseOutcome.Closed ? 0 : 1;
     }
 
     private static void Run(string name, Action test)
@@ -203,6 +247,80 @@ internal static class Program
             "ordinary browser title");
     }
 
+    private static void TestDocumentPipPositives()
+    {
+        var complete = new DocumentPipEvidence(
+            HasCloseButton: true,
+            HasBackToTabButton: true,
+            HasOriginControl: true);
+        var edge = DocumentTraits("msedge.exe", "Chrome_WidgetWin_1", "斗鱼PUBG路人王正式开启_铁饼GO直播");
+
+        True(PipWindowClassifier.IsDocumentPictureInPicture(edge, complete), "Edge document PiP");
+        True(PipWindowClassifier.IsDocumentPictureInPicture(
+                DocumentTraits("chrome.exe", "Chrome_WidgetWin_0", "任意网页标题"),
+                complete with { HasBackToTabButton = false }),
+            "Chrome document PiP with return-to-tab disabled");
+        True(PipWindowClassifier.IsDocumentPictureInPicture(
+                DocumentTraits("brave.exe", "Chrome_WidgetWin_1", "任意网页标题"),
+                complete with { HasOriginControl = false }),
+            "Brave document PiP with back-to-tab and close controls");
+    }
+
+    private static void TestDocumentPipNegatives()
+    {
+        var complete = new DocumentPipEvidence(
+            HasCloseButton: true,
+            HasBackToTabButton: true,
+            HasOriginControl: true);
+        var edge = DocumentTraits("msedge.exe", "Chrome_WidgetWin_1", "任意网页标题");
+
+        False(PipWindowClassifier.IsDocumentPictureInPicture(edge, DocumentPipEvidence.None),
+            "no browser frame controls");
+        False(PipWindowClassifier.IsDocumentPictureInPicture(
+                edge, complete with { HasBackToTabButton = false, HasOriginControl = false }),
+            "close button alone");
+        False(PipWindowClassifier.IsDocumentPictureInPicture(
+                edge with { HasResizeFrame = false }, complete),
+            "missing resizable PiP frame");
+        False(PipWindowClassifier.IsDocumentPictureInPicture(
+                edge with { HasMinimizeBox = true }, complete),
+            "normal minimize box");
+        False(PipWindowClassifier.IsDocumentPictureInPicture(
+                edge with { HasMaximizeBox = true }, complete),
+            "normal maximize box");
+        False(PipWindowClassifier.IsDocumentPictureInPicture(
+                edge with { IsTopmost = false }, complete),
+            "not topmost");
+        False(PipWindowClassifier.IsDocumentPictureInPicture(
+                edge with { IsCloaked = true }, complete),
+            "cloaked");
+        False(PipWindowClassifier.IsDocumentPictureInPicture(
+                edge with { IsMinimized = true }, complete),
+            "minimized");
+        False(PipWindowClassifier.IsDocumentPictureInPicture(
+                edge with { Width = 0 }, complete),
+            "zero width");
+        False(PipWindowClassifier.IsDocumentPictureInPicture(
+                DocumentTraits("firefox.exe", "Chrome_WidgetWin_1", "任意网页标题"), complete),
+            "Firefox is not a Chromium Views frame");
+        False(PipWindowClassifier.IsDocumentPictureInPicture(
+                DocumentTraits("some-electron-app.exe", "Chrome_WidgetWin_1", "任意网页标题"), complete),
+            "unrelated Chromium shell");
+        False(PipWindowClassifier.IsDocumentPictureInPicture(
+                DocumentTraits("msedgewebview2.exe", "Chrome_WidgetWin_1", "任意网页标题"), complete),
+            "WebView2 is not a supported browser");
+        False(PipWindowClassifier.IsDocumentPictureInPicture(
+                DocumentTraits("msedge.exe", "MozillaWindowClass", "任意网页标题"), complete),
+            "mismatched process and window class");
+    }
+
+    private static void TestUiaProbeFailure()
+    {
+        var probe = new UiaDocumentPipProbe();
+        Equal(DocumentPipEvidence.None, probe.Probe(IntPtr.Zero), "zero handle");
+        False(probe.Probe(new IntPtr(0x7FFFFFF0)).HasCloseButton, "invalid window handle");
+    }
+
     private static void TestSettingsMissing()
     {
         WithTempDirectory(dir =>
@@ -312,6 +430,14 @@ internal static class Program
             IsTopmost: true,
             Width: 480,
             Height: 270);
+
+    private static WindowTraits DocumentTraits(string process, string className, string title) =>
+        Traits(process, className, title) with
+        {
+            HasResizeFrame = true,
+            HasMinimizeBox = false,
+            HasMaximizeBox = false,
+        };
 
     private static void WithTempDirectory(Action<string> test)
     {

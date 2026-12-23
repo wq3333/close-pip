@@ -10,6 +10,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly SettingsStore _settingsStore;
     private AppSettings _settings;
     private readonly MessageWindow _messageWindow;
+    private readonly PipScanner _scanner;
     private readonly PipMonitor _monitor;
     private readonly PipCloseService _closeService;
     private readonly KeyboardHook? _hook;
@@ -42,8 +43,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _messageWindow.MessageReceived += OnMessage;
         _taskbarCreatedMessage = NativeMethods.RegisterWindowMessageW("TaskbarCreated");
 
-        _closeService = new PipCloseService();
-        _monitor = new PipMonitor(_messageWindow.Handle);
+        _scanner = new PipScanner();
+        _closeService = new PipCloseService(_scanner);
+        _monitor = new PipMonitor(_scanner);
         _monitor.CountChanged += OnPipCountChanged;
 
         try
@@ -228,9 +230,6 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         switch (message)
         {
-            case AppMessages.RefreshPip:
-                _monitor.RefreshNow();
-                break;
             case AppMessages.CloseRequested:
                 _ = CloseTopmostAsync();
                 break;
@@ -449,5 +448,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             // Continue cleanup.
         }
+
+        _scanner.Dispose();
     }
 }

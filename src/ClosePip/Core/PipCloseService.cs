@@ -16,7 +16,13 @@ internal sealed class PipCloseService : IDisposable
 {
     private const int CloseTimeoutMilliseconds = 1000;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly PipScanner _scanner;
     private bool _disposed;
+
+    internal PipCloseService(PipScanner scanner)
+    {
+        _scanner = scanner;
+    }
 
     internal async Task<CloseResult> CloseTopmostAsync()
     {
@@ -28,7 +34,7 @@ internal sealed class PipCloseService : IDisposable
 
             // Re-enumerate every time. A cached HWND can be recycled by Windows
             // between the time it was seen and the time the shortcut is pressed.
-            var window = PipDetector.FindTopmost();
+            var window = (await _scanner.ScanAsync()).FirstOrDefault();
             if (window is null) return new CloseResult(CloseOutcome.NoPip, null, null);
 
             if (!NativeMethods.PostMessageW(

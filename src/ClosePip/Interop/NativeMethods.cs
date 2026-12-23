@@ -27,8 +27,12 @@ internal static class NativeMethods
     internal const int WM_SYSKEYDOWN = 0x0104;
     internal const int WM_SYSKEYUP = 0x0105;
 
+    internal const int GWL_STYLE = -16;
     internal const int GWL_EXSTYLE = -20;
     internal const long WS_EX_TOPMOST = 0x00000008L;
+    internal const long WS_MAXIMIZEBOX = 0x00010000L;
+    internal const long WS_MINIMIZEBOX = 0x00020000L;
+    internal const long WS_THICKFRAME = 0x00040000L;
 
     internal const int DWMWA_CLOAKED = 14;
 

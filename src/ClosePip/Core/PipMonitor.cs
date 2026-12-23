@@ -8,17 +8,18 @@ namespace ClosePip.Core;
 /// </summary>
 internal sealed class PipMonitor : IDisposable
 {
-    private readonly IntPtr _notifyWindow;
+    private readonly PipScanner _scanner;
     private readonly WinEventDelegate _winEventCallback;
     private readonly List<IntPtr> _winEventHooks = [];
     private readonly System.Windows.Forms.Timer _fallbackTimer;
     private int _count = -1;
-    private bool _refreshScheduled;
+    private bool _refreshPending;
+    private bool _refreshing;
     private bool _disposed;
 
-    internal PipMonitor(IntPtr notifyWindow)
+    internal PipMonitor(PipScanner scanner)
     {
-        _notifyWindow = notifyWindow;
+        _scanner = scanner;
         _winEventCallback = OnWinEvent;
         _fallbackTimer = new System.Windows.Forms.Timer { Interval = 1000 };
         _fallbackTimer.Tick += (_, _) => RefreshNow();
@@ -61,36 +62,42 @@ internal sealed class PipMonitor : IDisposable
 
     internal void ScheduleRefresh()
     {
-        if (_disposed || _refreshScheduled) return;
-        _refreshScheduled = true;
-        if (!NativeMethods.PostMessageW(
-                _notifyWindow,
-                AppMessages.RefreshPip,
-                IntPtr.Zero,
-                IntPtr.Zero))
-        {
-            _refreshScheduled = false;
-        }
+        if (_disposed) return;
+        _refreshPending = true;
+        if (!_refreshing) _ = RefreshLoopAsync();
     }
 
-    internal void RefreshNow()
-    {
-        _refreshScheduled = false;
-        if (_disposed) return;
+    internal void RefreshNow() => ScheduleRefresh();
 
-        int count;
+    private async Task RefreshLoopAsync()
+    {
+        _refreshing = true;
         try
         {
-            count = PipDetector.FindAll().Count;
-        }
-        catch
-        {
-            count = 0;
-        }
+            while (!_disposed && _refreshPending)
+            {
+                _refreshPending = false;
+                int count;
+                try
+                {
+                    count = (await _scanner.ScanAsync()).Count;
+                }
+                catch
+                {
+                    count = 0;
+                }
 
-        if (count == Volatile.Read(ref _count)) return;
-        Volatile.Write(ref _count, count);
-        CountChanged?.Invoke(count);
+                if (_disposed) return;
+                if (count == Volatile.Read(ref _count)) continue;
+                Volatile.Write(ref _count, count);
+                CountChanged?.Invoke(count);
+            }
+        }
+        finally
+        {
+            _refreshing = false;
+            if (!_disposed && _refreshPending) _ = RefreshLoopAsync();
+        }
     }
 
     private void OnWinEvent(
